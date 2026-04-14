@@ -1,184 +1,323 @@
-.counter {
-  font-size: 16px;
-  padding: 5px 10px;
-  border-radius: 5px;
-  color: var(--accent);
-  background: var(--accent-bg);
-  border: 2px solid transparent;
-  transition: border-color 0.3s;
-  margin-bottom: 24px;
+import React, { useState, useEffect, useRef } from 'react';
+import { Camera, Plus, History, ArrowLeft, Image as ImageIcon, Dumbbell, Calendar, ChevronRight, Cloud, Loader2, Trash2 } from 'lucide-react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore, collection, onSnapshot, doc, setDoc, deleteDoc } from 'firebase/firestore';
 
-  &:hover {
-    border-color: var(--accent-border);
-  }
-  &:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-}
+// --- 雲端資料庫初始化 ---
+const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+const app = Object.keys(firebaseConfig).length > 0 ? initializeApp(firebaseConfig) : null;
+const auth = app ? getAuth(app) : null;
+const db = app ? getFirestore(app) : null;
 
-.hero {
-  position: relative;
+// 修復 Firestore 路徑錯誤：將 appId 中的斜槓替換為底線，確保路徑區段數量符合奇數要求 (Rule 1)
+const appId = (typeof __app_id !== 'undefined' ? __app_id : 'gym-tracker-v1').replace(/\//g, '_');
 
-  .base,
-  .framework,
-  .vite {
-    inset-inline: 0;
-    margin: 0 auto;
-  }
+/**
+ * 圖片壓縮工具：大幅縮小檔案，解決手機拍照崩潰問題
+ */
+const compressImage = (file) => {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.readAsDataURL(file);
+    reader.onload = (event) => {
+      const img = new Image();
+      img.src = event.target.result;
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const MAX_WIDTH = 500;
+        const scaleSize = MAX_WIDTH / img.width;
+        canvas.width = MAX_WIDTH;
+        canvas.height = img.height * scaleSize;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        // 設定較低的壓縮品質，提高上傳成功率
+        resolve(canvas.toDataURL('image/jpeg', 0.4));
+      };
+    };
+  });
+};
 
-  .base {
-    width: 170px;
-    position: relative;
-    z-index: 0;
-  }
+export default function App() {
+  const [currentView, setCurrentView] = useState('home');
+  const [activeTab, setActiveTab] = useState('上肢');
+  const [machines, setMachines] = useState([]);
+  const [records, setRecords] = useState([]);
+  const [selectedMachine, setSelectedMachine] = useState(null);
+  const [user, setUser] = useState(null);
+  const [loading, setLoading] = useState(true);
 
-  .framework,
-  .vite {
-    position: absolute;
-  }
+  // --- 1. 身份驗證 ---
+  useEffect(() => {
+    if (!auth) { setLoading(false); return; }
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (e) {
+        console.error("Auth Error:", e);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, (u) => {
+      setUser(u);
+      if (u) setLoading(false);
+    });
+    return () => unsubscribe();
+  }, []);
 
-  .framework {
-    z-index: 1;
-    top: 34px;
-    height: 28px;
-    transform: perspective(2000px) rotateZ(300deg) rotateX(44deg) rotateY(39deg)
-      scale(1.4);
-  }
+  // --- 2. 即時同步資料 ---
+  useEffect(() => {
+    if (!user || !db || !appId) return;
+    
+    const mRef = collection(db, 'artifacts', appId, 'users', user.uid, 'machines');
+    const unsubM = onSnapshot(mRef, (s) => {
+      const data = s.docs.map(d => ({ id: d.id, ...d.data() }));
+      setMachines(data);
+    }, (err) => console.error("Firestore Machines Error:", err));
 
-  .vite {
-    z-index: 0;
-    top: 107px;
-    height: 26px;
-    width: auto;
-    transform: perspective(2000px) rotateZ(300deg) rotateX(40deg) rotateY(39deg)
-      scale(0.8);
-  }
-}
+    const rRef = collection(db, 'artifacts', appId, 'users', user.uid, 'records');
+    const unsubR = onSnapshot(rRef, (s) => {
+      const data = s.docs.map(d => ({ id: d.id, ...d.data() }));
+      setRecords(data);
+    }, (err) => console.error("Firestore Records Error:", err));
 
-#center {
-  display: flex;
-  flex-direction: column;
-  gap: 25px;
-  place-content: center;
-  place-items: center;
-  flex-grow: 1;
+    return () => { unsubM(); unsubR(); };
+  }, [user]);
 
-  @media (max-width: 1024px) {
-    padding: 32px 20px 24px;
-    gap: 18px;
-  }
-}
+  if (loading) return (
+    <div className="flex flex-col h-screen bg-gray-50 items-center justify-center">
+      <Loader2 className="animate-spin text-blue-600 mb-2" size={40} />
+      <p className="text-gray-500 font-bold">同步雲端資料中...</p>
+    </div>
+  );
 
-#next-steps {
-  display: flex;
-  border-top: 1px solid var(--border);
-  text-align: left;
+  const BottomNav = () => (
+    <div className="absolute bottom-0 left-0 right-0 bg-white border-t border-gray-200 flex justify-around p-2 pb-6 z-30 shadow-lg">
+      <button onClick={() => setCurrentView('home')} className={`flex flex-col items-center p-2 ${currentView === 'home' ? 'text-blue-600' : 'text-gray-400'}`}>
+        <Dumbbell size={24} /><span className="text-xs mt-1 font-bold">器材</span>
+      </button>
+      <button onClick={() => setCurrentView('history')} className={`flex flex-col items-center p-2 ${currentView === 'history' ? 'text-blue-600' : 'text-gray-400'}`}>
+        <Calendar size={24} /><span className="text-xs mt-1 font-bold">日誌</span>
+      </button>
+    </div>
+  );
 
-  & > div {
-    flex: 1 1 0;
-    padding: 32px;
-    @media (max-width: 1024px) {
-      padding: 24px 20px;
-    }
-  }
+  const HomeView = () => {
+    const filteredMachines = machines.filter(m => m.category === activeTab);
+    return (
+      <div className="flex flex-col h-screen bg-gray-50 max-w-md mx-auto relative overflow-hidden shadow-xl">
+        <header className="bg-blue-600 text-white p-4 flex justify-between items-center shadow-md">
+          <h1 className="text-xl font-bold">我的健身日誌</h1>
+          <div className="text-[10px] bg-blue-700 px-2 py-1 rounded-full flex items-center gap-1"><Cloud size={10}/> 雲端同步</div>
+        </header>
+        <div className="flex bg-white shadow-sm">
+          <button className={`flex-1 py-3 font-bold ${activeTab === '上肢' ? 'text-blue-600 border-b-2 border-blue-600' : 'text-gray-400'}`} onClick={() => setActiveTab('上肢')}>💪 上肢</button>
+          <button className={`flex-1 py-3 font-bold ${activeTab === '下肢' ? 'text-blue-600 border-b-2 border-blue-600' : 'text-gray-400'}`} onClick={() => setActiveTab('下肢')}>🦵 下肢</button>
+        </div>
+        <div className="flex-1 overflow-y-auto p-4 pb-32 space-y-3">
+          {filteredMachines.length === 0 ? (
+            <div className="text-center text-gray-400 mt-20"><ImageIcon className="mx-auto mb-2 opacity-20" size={48} /><p>尚無器材紀錄</p></div>
+          ) : (
+            filteredMachines.map(machine => {
+              const lastR = records.filter(r => r.machineId === machine.id).sort((a,b) => new Date(b.date)-new Date(a.date))[0];
+              return (
+                <div key={machine.id} onClick={() => {setSelectedMachine(machine); setCurrentView('detail')}} className="bg-white p-3 rounded-xl shadow-sm flex items-center gap-3 active:scale-95 transition-transform border border-gray-100 cursor-pointer">
+                  <div className="h-14 w-14 bg-gray-100 rounded-lg overflow-hidden flex-shrink-0">
+                    {machine.photo ? <img src={machine.photo} className="w-full h-full object-cover" alt="machine"/> : <ImageIcon className="m-auto text-gray-300 h-full"/>}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="font-bold text-gray-800 truncate">{String(machine.name || '未命名器材')}</div>
+                    <div className="text-xs text-gray-400">{lastR ? `上次：${lastR.weight} 單位` : '尚無紀錄'}</div>
+                  </div>
+                  <ChevronRight className="text-gray-300"/>
+                </div>
+              );
+            })
+          )}
+        </div>
+        <button onClick={() => setCurrentView('add')} className="absolute bottom-24 right-6 bg-blue-600 text-white p-4 rounded-full shadow-xl z-20 active:scale-90 transition-transform"><Plus size={24}/></button>
+        <BottomNav />
+      </div>
+    );
+  };
 
-  .icon {
-    margin-bottom: 16px;
-    width: 22px;
-    height: 22px;
-  }
+  const HistoryView = () => {
+    const dates = [...new Set(records.map(r => r.date))].sort((a,b) => new Date(b)-new Date(a));
+    return (
+      <div className="flex flex-col h-screen bg-gray-50 max-w-md mx-auto relative">
+        <header className="bg-blue-600 text-white p-4 font-bold text-center shadow-md">訓練日誌</header>
+        <div className="flex-1 overflow-y-auto p-4 pb-32 space-y-4">
+          {dates.length === 0 ? (
+            <div className="text-center text-gray-400 mt-20"><Calendar className="mx-auto mb-2 opacity-20" size={48}/><p>尚無紀錄</p></div>
+          ) : (
+            dates.map(date => (
+              <div key={date} className="bg-white rounded-xl shadow-sm overflow-hidden border border-gray-100">
+                <div className="bg-gray-50 p-2 px-3 border-b text-sm font-bold text-gray-600 flex justify-between">
+                  <span>{String(date)}</span>
+                </div>
+                <div className="p-2 space-y-2">
+                  {records.filter(r => r.date === date).map(r => {
+                    const m = machines.find(mac => mac.id === r.machineId);
+                    return (
+                      <div key={r.id} className="flex justify-between items-center text-sm border-b border-gray-50 pb-2 last:border-0 last:pb-0">
+                        <span className="font-medium text-gray-700 truncate mr-2">{String(m?.name || '已刪除器材')}</span>
+                        <span className="bg-blue-50 text-blue-600 px-2 py-1 rounded font-bold whitespace-nowrap">{r.weight}u | {r.sets}x{r.reps}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+        <BottomNav />
+      </div>
+    );
+  };
 
-  @media (max-width: 1024px) {
-    flex-direction: column;
-    text-align: center;
-  }
-}
+  /**
+   * AddView - 負責顯示新增器材的畫面
+   */
+  const AddView = () => {
+    const [name, setName] = useState('');
+    const [cat, setCat] = useState(activeTab);
+    const [photo, setPhoto] = useState(null);
+    const [isProcessing, setIsProcessing] = useState(false);
+    const fileRef = useRef();
 
-#docs {
-  border-right: 1px solid var(--border);
+    const save = async () => {
+      if(!name) return alert('請輸入名稱');
+      if(!user) return;
+      const id = Date.now().toString();
+      try {
+        await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'machines', id), { 
+          id, name, category: cat, photo, createdAt: new Date().toISOString() 
+        });
+        setCurrentView('home');
+      } catch (e) {
+        alert('儲存失敗');
+      }
+    };
 
-  @media (max-width: 1024px) {
-    border-right: none;
-    border-bottom: 1px solid var(--border);
-  }
-}
+    return (
+      <div className="flex flex-col h-screen bg-white max-w-md mx-auto shadow-xl">
+        <header className="p-4 flex items-center gap-4 border-b">
+          <button onClick={() => setCurrentView('home')} className="p-1"><ArrowLeft/></button>
+          <span className="font-bold flex-1">新增器材</span>
+          <button onClick={save} className="text-blue-600 font-bold px-2">儲存</button>
+        </header>
+        <div className="p-6 space-y-6">
+          <div onClick={() => !isProcessing && fileRef.current.click()} className="h-40 border-2 border-dashed rounded-xl bg-gray-50 flex items-center justify-center overflow-hidden relative active:bg-gray-100 transition-colors">
+            {isProcessing ? <Loader2 className="animate-spin text-blue-400"/> : (
+              photo ? <img src={photo} className="w-full h-full object-cover" alt="preview"/> : <div className="text-center text-gray-300"><Camera className="mx-auto mb-1"/><span className="text-xs">拍照或選擇照片</span></div>
+            )}
+          </div>
+          <input 
+            type="file" 
+            accept="image/*" 
+            ref={fileRef} 
+            className="hidden" 
+            onChange={async (e) => {
+              const file = e.target.files[0];
+              if(file) {
+                setIsProcessing(true);
+                const compressed = await compressImage(file);
+                setPhoto(compressed);
+                setIsProcessing(false);
+              }
+            }}
+          />
+          <div>
+            <label className="text-xs font-bold text-gray-400 mb-1 block">器材名稱</label>
+            <input placeholder="例如：胸推機" value={name} onChange={e => setName(e.target.value)} className="w-full p-3 bg-gray-50 rounded-lg outline-none border focus:border-blue-500 text-lg"/>
+          </div>
+          <div>
+            <label className="text-xs font-bold text-gray-400 mb-2 block">訓練部位</label>
+            <div className="flex gap-2">
+              {['上肢', '下肢'].map(c => <button key={c} onClick={() => setCat(c)} className={`flex-1 p-3 rounded-lg font-bold border ${cat === c ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-gray-400 border-gray-200'}`}>{c}</button>)}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
 
-#next-steps ul {
-  list-style: none;
-  padding: 0;
-  display: flex;
-  gap: 8px;
-  margin: 32px 0 0;
+  const DetailView = () => {
+    const [w, setW] = useState('');
+    const [s, setS] = useState('4');
+    const [r, setR] = useState('10');
+    const mRecords = records.filter(r => r.machineId === selectedMachine.id).sort((a,b) => new Date(b.date)-new Date(a.date));
 
-  .logo {
-    height: 18px;
-  }
+    const saveRecord = async () => {
+      if(!w) return alert('請輸入重量');
+      if(!user) return;
+      const id = Date.now().toString();
+      try {
+        await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'records', id), {
+          id, machineId: selectedMachine.id, date: new Date().toISOString().split('T')[0],
+          weight: parseFloat(w), sets: parseInt(s), reps: parseInt(r)
+        });
+        alert('紀錄成功！');
+      } catch (e) {
+        alert('儲存失敗');
+      }
+    };
 
-  a {
-    color: var(--text-h);
-    font-size: 16px;
-    border-radius: 6px;
-    background: var(--social-bg);
-    display: flex;
-    padding: 6px 12px;
-    align-items: center;
-    gap: 8px;
-    text-decoration: none;
-    transition: box-shadow 0.3s;
+    const delMachine = async () => {
+      if(!user) return;
+      if(window.confirm('確定刪除器材？')){
+        await deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'machines', selectedMachine.id));
+        setCurrentView('home');
+      }
+    };
 
-    &:hover {
-      box-shadow: var(--shadow);
-    }
-    .button-icon {
-      height: 18px;
-      width: 18px;
-    }
-  }
+    return (
+      <div className="flex flex-col h-screen bg-gray-50 max-w-md mx-auto shadow-xl">
+        <header className="p-4 bg-white flex items-center gap-4 border-b sticky top-0 z-10">
+          <button onClick={() => setCurrentView('home')} className="p-1"><ArrowLeft/></button>
+          <span className="font-bold flex-1 truncate">{String(selectedMachine.name)}</span>
+          <button onClick={delMachine} className="text-red-400 p-1"><Trash2 size={20}/></button>
+        </header>
+        <div className="flex-1 overflow-y-auto">
+          <div className="h-48 bg-gray-200">
+            {selectedMachine.photo ? <img src={selectedMachine.photo} className="w-full h-full object-cover" alt="machine"/> : <div className="h-full w-full flex items-center justify-center text-gray-300"><ImageIcon size={40}/></div>}
+          </div>
+          <div className="p-4 bg-white shadow-sm -mt-4 rounded-t-2xl space-y-4 relative z-10">
+            <div className="flex gap-2">
+              <div className="flex-1 text-center"><label className="text-[10px] text-gray-400 font-bold block mb-1">重量</label><input type="number" step="0.01" value={w} onChange={e=>setW(e.target.value)} className="w-full p-2 border rounded text-xl font-bold text-blue-600 text-center bg-gray-50 focus:bg-white outline-none"/></div>
+              <div className="flex-1 text-center"><label className="text-[10px] text-gray-400 font-bold block mb-1">組數</label><input type="number" value={s} onChange={e=>setS(e.target.value)} className="w-full p-2 border rounded text-xl font-bold text-center bg-gray-50 focus:bg-white outline-none"/></div>
+              <div className="flex-1 text-center"><label className="text-[10px] text-gray-400 font-bold block mb-1">次數</label><input type="number" value={r} onChange={e=>setR(e.target.value)} className="w-full p-2 border rounded text-xl font-bold text-center bg-gray-50 focus:bg-white outline-none"/></div>
+            </div>
+            <button onClick={saveRecord} className="w-full bg-blue-600 text-white p-3 rounded-xl font-bold shadow-lg active:scale-95 transition-transform flex items-center justify-center gap-2">儲存今日紀錄</button>
+          </div>
+          <div className="p-4 space-y-3 pb-24">
+            <h3 className="font-bold text-gray-400 text-sm flex items-center gap-1"><History size={16}/> 歷史進度</h3>
+            {mRecords.length === 0 ? <p className="text-center text-gray-300 py-4 text-sm">尚無紀錄</p> : (
+              mRecords.map(rec => (
+                <div key={rec.id} className="bg-white p-3 rounded-lg flex justify-between items-center shadow-sm border border-gray-50">
+                  <div><div className="text-[10px] text-gray-400">{String(rec.date)}</div><div className="font-bold text-gray-700 text-lg">{rec.weight} <span className="text-xs font-normal">單位</span></div></div>
+                  <div className="bg-blue-50 text-blue-600 px-3 py-1 rounded-full text-xs font-bold">{rec.sets} 輪 × {rec.reps} 次</div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
 
-  @media (max-width: 1024px) {
-    margin-top: 20px;
-    flex-wrap: wrap;
-    justify-content: center;
-
-    li {
-      flex: 1 1 calc(50% - 8px);
-    }
-
-    a {
-      width: 100%;
-      justify-content: center;
-      box-sizing: border-box;
-    }
-  }
-}
-
-#spacer {
-  height: 88px;
-  border-top: 1px solid var(--border);
-  @media (max-width: 1024px) {
-    height: 48px;
-  }
-}
-
-.ticks {
-  position: relative;
-  width: 100%;
-
-  &::before,
-  &::after {
-    content: '';
-    position: absolute;
-    top: -4.5px;
-    border: 5px solid transparent;
-  }
-
-  &::before {
-    left: 0;
-    border-left-color: var(--border);
-  }
-  &::after {
-    right: 0;
-    border-right-color: var(--border);
-  }
+  return (
+    <div className="min-h-screen bg-gray-200 flex justify-center font-sans">
+      <div className="w-full max-w-md bg-white relative overflow-hidden">
+        {currentView === 'home' && <HomeView />}
+        {currentView === 'history' && <HistoryView />}
+        {currentView === 'add' && <AddView />}
+        {currentView === 'detail' && <DetailView />}
+      </div>
+    </div>
+  );
 }
